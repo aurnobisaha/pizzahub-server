@@ -131,7 +131,40 @@ app.patch("/menu/:id", async (req, res) => {
     }
 });
 
+// Delete Menu Item
+app.delete("/menu/:id", async (req, res) => {
+    try {
+        const id = req.params.id;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({
+                message: "Invalid menu item ID"
+            });
+        }
+
+        const result = await menuCollection.deleteOne({
+            _id: new ObjectId(id)
+        });
+
+        if (result.deletedCount === 0) {
+            return res.status(404).send({
+                message: "Menu item not found"
+            });
+        }
+
+        res.send({
+            message: "Menu item deleted successfully"
+        });
+
+    } catch (error) {
+        res.status(500).send({
+            message: "Failed to delete menu item"
+        });
+    }
+});
+
 connectDB();
+
 
 
 
