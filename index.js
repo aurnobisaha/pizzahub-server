@@ -43,6 +43,24 @@ app.get("/menu", async (req, res) => {
         res.status(500).send({ message: "Failed to load menu" });
     }
 });
+// Add New Menu Item
+app.post("/menu", async (req, res) => {
+    try {
+        const newItem = req.body;
+
+        const result = await menuCollection.insertOne(newItem);
+
+        res.send({
+            message: "Menu item added successfully",
+            insertedId: result.insertedId
+        });
+
+    } catch (error) {
+        res.status(500).send({
+            message: "Failed to add menu item"
+        });
+    }
+});
 
 connectDB();
 
