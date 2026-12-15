@@ -95,7 +95,44 @@ app.post("/menu", async (req, res) => {
     }
 });
 
+// Update Menu Item
+app.patch("/menu/:id", async (req, res) => {
+    try {
+        const id = req.params.id;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({
+                message: "Invalid menu item ID"
+            });
+        }
+
+        const updatedData = req.body;
+
+        const result = await menuCollection.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: updatedData }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).send({
+                message: "Menu item not found"
+            });
+        }
+
+        res.send({
+            message: "Menu item updated successfully",
+            modifiedCount: result.modifiedCount
+        });
+
+    } catch (error) {
+        res.status(500).send({
+            message: "Failed to update menu item"
+        });
+    }
+});
+
 connectDB();
+
 
 
 
