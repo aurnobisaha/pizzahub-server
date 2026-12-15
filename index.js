@@ -1,6 +1,6 @@
 
 const express = require("express");
-const { MongoClient } = require("mongodb");
+const { MongoClient, ObjectId } = require("mongodb");
 require("dotenv").config();
 
 const app = express();
@@ -40,9 +40,42 @@ app.get("/menu", async (req, res) => {
         const result = await menuCollection.find().toArray();
         res.send(result);
     } catch (error) {
-        res.status(500).send({ message: "Failed to load menu" });
+        res.status(500).send({
+            message: "Failed to load menu"
+        });
     }
 });
+
+// Get Single Menu Item
+app.get("/menu/:id", async (req, res) => {
+    try {
+        const id = req.params.id;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({
+                message: "Invalid menu item ID"
+            });
+        }
+
+        const result = await menuCollection.findOne({
+            _id: new ObjectId(id)
+        });
+
+        if (!result) {
+            return res.status(404).send({
+                message: "Menu item not found"
+            });
+        }
+
+        res.send(result);
+
+    } catch (error) {
+        res.status(500).send({
+            message: "Failed to load menu item"
+        });
+    }
+});
+
 // Add New Menu Item
 app.post("/menu", async (req, res) => {
     try {
@@ -63,5 +96,6 @@ app.post("/menu", async (req, res) => {
 });
 
 connectDB();
+
 
 
