@@ -34,14 +34,42 @@ async function connectDB() {
     }
 }
 
-// Get All Approved and Active Menu Items
+// Get Approved and Active Menu Items with Search, Filter and Sort
 app.get("/menu", async (req, res) => {
     try {
+        const { search, category, location, sort } = req.query;
+
+        const query = {
+            status: "approved",
+            isActive: true
+        };
+
+        if (search) {
+            query.itemName = {
+                $regex: search,
+                $options: "i"
+            };
+        }
+
+        if (category) {
+            query.category = category;
+        }
+
+        if (location) {
+            query.location = location;
+        }
+
+        let sortOption = {};
+
+        if (sort === "asc") {
+            sortOption.price = 1;
+        } else if (sort === "desc") {
+            sortOption.price = -1;
+        }
+
         const result = await menuCollection
-            .find({
-                status: "approved",
-                isActive: true
-            })
+            .find(query)
+            .sort(sortOption)
             .toArray();
 
         res.send(result);
