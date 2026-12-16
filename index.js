@@ -34,11 +34,18 @@ async function connectDB() {
     }
 }
 
-// Get All Menu Items
+// Get All Approved and Active Menu Items
 app.get("/menu", async (req, res) => {
     try {
-        const result = await menuCollection.find().toArray();
+        const result = await menuCollection
+            .find({
+                status: "approved",
+                isActive: true
+            })
+            .toArray();
+
         res.send(result);
+
     } catch (error) {
         res.status(500).send({
             message: "Failed to load menu"
@@ -46,7 +53,7 @@ app.get("/menu", async (req, res) => {
     }
 });
 
-// Get Single Menu Item
+// Get Single Approved and Active Menu Item
 app.get("/menu/:id", async (req, res) => {
     try {
         const id = req.params.id;
@@ -58,7 +65,9 @@ app.get("/menu/:id", async (req, res) => {
         }
 
         const result = await menuCollection.findOne({
-            _id: new ObjectId(id)
+            _id: new ObjectId(id),
+            status: "approved",
+            isActive: true
         });
 
         if (!result) {
@@ -164,6 +173,8 @@ app.delete("/menu/:id", async (req, res) => {
 });
 
 connectDB();
+
+
 
 
 
