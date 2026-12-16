@@ -95,6 +95,76 @@ function verifyVendor(req, res, next) {
 
     next();
 }
+function verifyAdmin(req, res, next) {
+    if (req.user.role !== "admin") {
+        return res.status(403).json({
+            message: "Admin access required",
+        });
+    }
+
+    next();
+}
+// Get pending menu items (Admin only)
+app.get("/admin/pending-menu", verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const pendingItems = await menuCollection
+            .find({ status: "pending" })
+            .sort({ createdAt: -1 })
+            .toArray();
+
+        res.status(200).json(pendingItems);
+    } catch (error) {
+        res.status(500).json({
+            message: "Failed to fetch pending menu items",
+        });
+    }
+});
+// Approve or Reject Menu Item (Admin Only)
+app.patch("/admin/menu/:id", verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { status } = req.body;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({
+                message: "Invalid menu item ID"
+            });
+        }
+
+        if (!["approved", "rejected"].includes(status)) {
+            return res.status(400).send({
+                message: "Invalid menu item status"
+            });
+        }
+
+        const result = await menuCollection.updateOne(
+            {
+                _id: new ObjectId(id),
+                status: "pending"
+            },
+            {
+                $set: { status }
+            }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).send({
+                message: "Pending menu item not found"
+            });
+        }
+
+        res.send({
+            message: `Menu item ${status} successfully`
+        });
+
+    } catch (error) {
+        console.log("Admin Menu Update Error:", error);
+
+        res.status(500).send({
+            message: "Failed to update menu item"
+        });
+    }
+});
 
 // Connect MongoDB
 async function connectDB() {
