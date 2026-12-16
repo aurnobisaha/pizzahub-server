@@ -1,10 +1,28 @@
 
+const multer = require("multer");
 const express = require("express");
+const cors = require("cors");
 const { MongoClient, ObjectId } = require("mongodb");
+const { createRemoteJWKSet, jwtVerify } = require("jose");
 require("dotenv").config();
 
 const app = express();
+
+app.use(cors({
+    origin: [
+        "http://localhost:3000",
+        "http://localhost:3001"
+    ]
+}));
+
 app.use(express.json());
+
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: 5 * 1024 * 1024
+    }
+});
 
 const PORT = process.env.PORT || 5000;
 const client = new MongoClient(process.env.MONGODB_URI);
@@ -12,7 +30,73 @@ const client = new MongoClient(process.env.MONGODB_URI);
 let usersCollection;
 let menuCollection;
 let ordersCollection;
+let transactionsCollection;
 
+const JWKS = createRemoteJWKSet(
+    new URL(`${process.env.BETTER_AUTH_URL}/api/auth/jwks`)
+);
+
+// Verify JWT and identify logged-in user
+async function verifyToken(req, res, next) {
+    try {
+        const authHeader = req.headers.authorization;
+
+        if (!authHeader || !authHeader.startsWith("Bearer ")) {
+            return res.status(401).send({
+                message: "Unauthorized access"
+            });
+        }
+
+        const token = authHeader.split(" ")[1];
+
+        const { payload } = await jwtVerify(token, JWKS);
+
+        if (!payload.sub || !ObjectId.isValid(payload.sub)) {
+            return res.status(401).send({
+                message: "Invalid token"
+            });
+        }
+
+        const user = await usersCollection.findOne({
+            _id: new ObjectId(payload.sub)
+        });
+
+        if (!user) {
+            return res.status(401).send({
+                message: "User not found"
+            });
+        }
+
+        if (user.isBlocked) {
+            return res.status(403).send({
+                message: "Your account is blocked"
+            });
+        }
+
+        req.user = user;
+        next();
+
+    } catch (error) {
+        console.log("JWT Verification Error:", error.message);
+
+        return res.status(401).send({
+            message: "Invalid or expired token"
+        });
+    }
+}
+
+// Verify vendor role
+function verifyVendor(req, res, next) {
+    if (req.user.role !== "vendor") {
+        return res.status(403).send({
+            message: "Only vendors can access this resource"
+        });
+    }
+
+    next();
+}
+
+// Connect MongoDB
 async function connectDB() {
     try {
         await client.connect();
@@ -24,6 +108,7 @@ async function connectDB() {
         usersCollection = db.collection("users");
         menuCollection = db.collection("menuItems");
         ordersCollection = db.collection("orders");
+        transactionsCollection = db.collection("transactions");
 
         app.listen(PORT, () => {
             console.log(`Server is running on port ${PORT}`);
@@ -33,6 +118,68 @@ async function connectDB() {
         console.log("MongoDB Connection Failed:", error);
     }
 }
+
+// Upload Image to ImgBB (Vendor Only)
+app.post(
+    "/upload",
+    verifyToken,
+    verifyVendor,
+    upload.single("image"),
+    async (req, res) => {
+        try {
+            if (!req.file) {
+                return res.status(400).send({
+                    message: "Please select an image"
+                });
+            }
+
+            if (!req.file.mimetype.startsWith("image/")) {
+                return res.status(400).send({
+                    message: "Only image files are allowed"
+                });
+            }
+
+            if (!process.env.IMGBB_API_KEY) {
+                return res.status(500).send({
+                    message: "Image upload service is not configured"
+                });
+            }
+
+            const imageBase64 = req.file.buffer.toString("base64");
+
+            const formData = new URLSearchParams();
+            formData.append("image", imageBase64);
+
+            const response = await fetch(
+                `https://api.imgbb.com/1/upload?key=${process.env.IMGBB_API_KEY}`,
+                {
+                    method: "POST",
+                    body: formData
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok || !data.success) {
+                return res.status(500).send({
+                    message: "Image upload failed"
+                });
+            }
+
+            res.send({
+                message: "Image uploaded successfully",
+                imageUrl: data.data.display_url
+            });
+
+        } catch (error) {
+            console.log("Image Upload Error:", error);
+
+            res.status(500).send({
+                message: "Failed to upload image"
+            });
+        }
+    }
+);
 
 // Get Approved and Active Menu Items with Search, Filter and Sort
 app.get("/menu", async (req, res) => {
@@ -75,6 +222,8 @@ app.get("/menu", async (req, res) => {
         res.send(result);
 
     } catch (error) {
+        console.log("Menu Error:", error);
+
         res.status(500).send({
             message: "Failed to load menu"
         });
@@ -107,25 +256,78 @@ app.get("/menu/:id", async (req, res) => {
         res.send(result);
 
     } catch (error) {
+        console.log("Single Menu Error:", error);
+
         res.status(500).send({
             message: "Failed to load menu item"
         });
     }
 });
 
-// Add New Menu Item
-app.post("/menu", async (req, res) => {
+// Add New Menu Item (Vendor Only)
+app.post("/menu", verifyToken, verifyVendor, async (req, res) => {
     try {
-        const newItem = req.body;
+        const {
+            itemName,
+            category,
+            description,
+            price,
+            location,
+            images
+        } = req.body;
+
+        if (
+            !itemName ||
+            !category ||
+            !description ||
+            !location ||
+            !Array.isArray(images) ||
+            images.length === 0 ||
+            typeof price !== "number" ||
+            price <= 0
+        ) {
+            return res.status(400).send({
+                message: "Please provide valid menu item information"
+            });
+        }
+
+        const activeItems = await menuCollection.countDocuments({
+            vendorId: req.user._id.toString(),
+            isActive: true
+        });
+
+        if (
+            req.user.subscriptionPlan !== "premium" &&
+            activeItems >= 3
+        ) {
+            return res.status(403).send({
+                message: "Free plan allows only 3 active menu items"
+            });
+        }
+
+        const newItem = {
+            vendorId: req.user._id.toString(),
+            itemName,
+            category,
+            description,
+            price,
+            location,
+            images,
+            status: "pending",
+            isActive: true,
+            createdAt: new Date()
+        };
 
         const result = await menuCollection.insertOne(newItem);
 
-        res.send({
-            message: "Menu item added successfully",
+        res.status(201).send({
+            message: "Menu item submitted for admin approval",
             insertedId: result.insertedId
         });
 
     } catch (error) {
+        console.log("Add Menu Error:", error);
+
         res.status(500).send({
             message: "Failed to add menu item"
         });
@@ -162,6 +364,8 @@ app.patch("/menu/:id", async (req, res) => {
         });
 
     } catch (error) {
+        console.log("Update Menu Error:", error);
+
         res.status(500).send({
             message: "Failed to update menu item"
         });
@@ -194,6 +398,8 @@ app.delete("/menu/:id", async (req, res) => {
         });
 
     } catch (error) {
+        console.log("Delete Menu Error:", error);
+
         res.status(500).send({
             message: "Failed to delete menu item"
         });
@@ -201,10 +407,4 @@ app.delete("/menu/:id", async (req, res) => {
 });
 
 connectDB();
-
-
-
-
-
-
 
