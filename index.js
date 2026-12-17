@@ -312,6 +312,91 @@ app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
     }
 });
 
+// Get Vendor's Orders (Vendor Only)
+app.get("/vendor/orders", verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const vendorOrders = await ordersCollection
+            .find({
+                vendorId: req.user._id.toString()
+            })
+            .sort({ createdAt: -1 })
+            .toArray();
+
+        const ordersWithDetails = await Promise.all(
+            vendorOrders.map(async (order) => {
+                const customer = await usersCollection.findOne(
+                    { _id: new ObjectId(order.customerId) },
+                    { projection: { name: 1, email: 1, image: 1 } }
+                );
+
+                return {
+                    ...order,
+                    customerName: customer?.name || "Customer",
+                    customerEmail: customer?.email || ""
+                };
+            })
+        );
+
+        res.status(200).send(ordersWithDetails);
+
+    } catch (error) {
+        console.log("Vendor Orders Error:", error);
+
+        res.status(500).send({
+            message: "Failed to load vendor orders"
+        });
+    }
+});
+
+// Accept or Reject Order (Vendor Only)
+app.patch("/vendor/orders/:id", verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { status } = req.body;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({
+                message: "Invalid order ID"
+            });
+        }
+
+        if (!["accepted", "rejected"].includes(status)) {
+            return res.status(400).send({
+                message: "Status must be accepted or rejected"
+            });
+        }
+
+        const result = await ordersCollection.updateOne(
+            {
+                _id: new ObjectId(id),
+                vendorId: req.user._id.toString(),
+                status: "pending"
+            },
+            {
+                $set: { status }
+            }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).send({
+                message: "Pending order not found or already processed"
+            });
+        }
+
+        res.send({
+            message: `Order ${status} successfully`
+        });
+
+    } catch (error) {
+        console.log("Update Vendor Order Error:", error);
+
+        res.status(500).send({
+            message: "Failed to update order"
+        });
+    }
+});
+
+
 // Connect MongoDB
 async function connectDB() {
     try {
