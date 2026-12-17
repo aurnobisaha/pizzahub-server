@@ -95,6 +95,16 @@ function verifyVendor(req, res, next) {
 
     next();
 }
+// Verify customer role
+function verifyCustomer(req, res, next) {
+    if (req.user.role !== "customer") {
+        return res.status(403).send({
+            message: "Only customers can access this resource"
+        });
+    }
+
+    next();
+}
 function verifyAdmin(req, res, next) {
     if (req.user.role !== "admin") {
         return res.status(403).json({
@@ -162,6 +172,142 @@ app.patch("/admin/menu/:id", verifyToken, verifyAdmin, async (req, res) => {
 
         res.status(500).send({
             message: "Failed to update menu item"
+        });
+    }
+});
+// Get Logged-in Customer's Orders
+app.get(
+    "/customer/orders",
+    verifyToken,
+    verifyCustomer,
+    async (req, res) => {
+        try {
+            const customerOrders = await ordersCollection
+                .find({
+                    customerId: req.user._id.toString()
+                })
+                .sort({ createdAt: -1 })
+                .toArray();
+
+            const ordersWithDetails = await Promise.all(
+                customerOrders.map(async (order) => {
+                    let menuItem = null;
+
+                    if (ObjectId.isValid(order.itemId)) {
+                        menuItem = await menuCollection.findOne({
+                            _id: new ObjectId(order.itemId)
+                        });
+                    }
+
+                    return {
+                        ...order,
+                        itemName: menuItem?.itemName || order.itemName || "Pizza",
+                        price: menuItem?.price ?? order.price ?? 0
+                    };
+                })
+            );
+
+            res.status(200).send(ordersWithDetails);
+
+        } catch (error) {
+            console.log("Customer Orders Error:", error);
+
+            res.status(500).send({
+                message: "Failed to load customer orders"
+            });
+        }
+    }
+);
+
+// Place New Order (Customer Only)
+app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
+    try {
+        const { itemId, deliveryDate, deliveryAddress, message } = req.body;
+
+        // Validate input
+        if (!itemId || !deliveryDate || !deliveryAddress?.trim()) {
+            return res.status(400).send({
+                message: "Pizza, delivery date and address are required"
+            });
+        }
+
+        if (!ObjectId.isValid(itemId)) {
+            return res.status(400).send({
+                message: "Invalid pizza ID"
+            });
+        }
+
+        const selectedDate = new Date(`${deliveryDate}T00:00:00`);
+
+        if (
+            !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
+            Number.isNaN(selectedDate.getTime())
+        ) {
+            return res.status(400).send({
+                message: "Invalid delivery date"
+            });
+        }
+
+        // Find approved and active pizza
+        const menuItem = await menuCollection.findOne({
+            _id: new ObjectId(itemId),
+            status: "approved",
+            isActive: true
+        });
+
+        if (!menuItem) {
+            return res.status(404).send({
+                message: "Pizza is not available"
+            });
+        }
+
+        // Prevent vendor from ordering own pizza
+        if (menuItem.vendorId === req.user._id.toString()) {
+            return res.status(403).send({
+                message: "You cannot order your own pizza"
+            });
+        }
+
+        // Prevent duplicate active orders for same pizza and date
+        const existingOrder = await ordersCollection.findOne({
+            itemId: itemId,
+            customerId: req.user._id.toString(),
+            deliveryDate: deliveryDate,
+            status: { $in: ["pending", "accepted"] }
+        });
+
+        if (existingOrder) {
+            return res.status(409).send({
+                message: "You already have an active order for this pizza on this date"
+            });
+        }
+
+        // Create order
+        const newOrder = {
+            itemId: itemId,
+            itemName: menuItem.itemName,
+            price: menuItem.price,
+            vendorId: menuItem.vendorId,
+            customerId: req.user._id.toString(),
+            deliveryDate: deliveryDate,
+            deliveryAddress: deliveryAddress.trim(),
+            message: message?.trim() || "",
+            status: "pending",
+            createdAt: new Date()
+        };
+
+        const result = await ordersCollection.insertOne(newOrder);
+
+        res.status(201).send({
+            message: "Order placed successfully!",
+            insertedId: result.insertedId
+        });
+
+    } catch (error) {
+        console.log("Place Order Error:", error);
+
+        res.status(500).send({
+            message: "Failed to place order"
         });
     }
 });
