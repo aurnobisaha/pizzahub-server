@@ -249,6 +249,54 @@ app.get(
     }
 );
 
+// Cancel Customer's Pending Order
+app.patch(
+    "/customer/orders/:id/cancel",
+    verifyToken,
+    verifyCustomer,
+    async (req, res) => {
+        try {
+            const { id } = req.params;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).send({
+                    message: "Invalid order ID"
+                });
+            }
+
+            const result = await ordersCollection.updateOne(
+                {
+                    _id: new ObjectId(id),
+                    customerId: req.user._id.toString(),
+                    status: "pending"
+                },
+                {
+                    $set: {
+                        status: "cancelled"
+                    }
+                }
+            );
+
+            if (result.matchedCount === 0) {
+                return res.status(404).send({
+                    message: "Pending order not found or cannot be cancelled"
+                });
+            }
+
+            res.status(200).send({
+                message: "Order cancelled successfully!"
+            });
+
+        } catch (error) {
+            console.log("Cancel Order Error:", error);
+
+            res.status(500).send({
+                message: "Failed to cancel order"
+            });
+        }
+    }
+);
+
 // Place New Order
 app.post(
     "/orders",
@@ -934,3 +982,4 @@ async function connectDB() {
 }
 
 connectDB();
+
