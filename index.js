@@ -36,7 +36,10 @@ const JWKS = createRemoteJWKSet(
     new URL(`${process.env.BETTER_AUTH_URL}/api/auth/jwks`)
 );
 
-// Verify JWT and identify logged-in user
+// ===============================
+// Authentication Middleware
+// ===============================
+
 async function verifyToken(req, res, next) {
     try {
         const authHeader = req.headers.authorization;
@@ -85,7 +88,7 @@ async function verifyToken(req, res, next) {
     }
 }
 
-// Verify vendor role
+// Vendor Role
 function verifyVendor(req, res, next) {
     if (req.user.role !== "vendor") {
         return res.status(403).send({
@@ -95,7 +98,8 @@ function verifyVendor(req, res, next) {
 
     next();
 }
-// Verify customer role
+
+// Customer Role
 function verifyCustomer(req, res, next) {
     if (req.user.role !== "customer") {
         return res.status(403).send({
@@ -105,77 +109,103 @@ function verifyCustomer(req, res, next) {
 
     next();
 }
+
+// Admin Role
 function verifyAdmin(req, res, next) {
     if (req.user.role !== "admin") {
-        return res.status(403).json({
-            message: "Admin access required",
+        return res.status(403).send({
+            message: "Admin access required"
         });
     }
 
     next();
 }
-// Get pending menu items (Admin only)
-app.get("/admin/pending-menu", verifyToken, verifyAdmin, async (req, res) => {
-    try {
-        const pendingItems = await menuCollection
-            .find({ status: "pending" })
-            .sort({ createdAt: -1 })
-            .toArray();
 
-        res.status(200).json(pendingItems);
-    } catch (error) {
-        res.status(500).json({
-            message: "Failed to fetch pending menu items",
-        });
+// ===============================
+// Admin APIs
+// ===============================
+
+// Get Pending Menu Items
+app.get(
+    "/admin/pending-menu",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const pendingItems = await menuCollection
+                .find({ status: "pending" })
+                .sort({ createdAt: -1 })
+                .toArray();
+
+            res.status(200).send(pendingItems);
+
+        } catch (error) {
+            console.log("Pending Menu Error:", error);
+
+            res.status(500).send({
+                message: "Failed to fetch pending menu items"
+            });
+        }
     }
-});
-// Approve or Reject Menu Item (Admin Only)
-app.patch("/admin/menu/:id", verifyToken, verifyAdmin, async (req, res) => {
-    try {
-        const { id } = req.params;
-        const { status } = req.body;
+);
 
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({
-                message: "Invalid menu item ID"
-            });
-        }
+// Approve or Reject Menu Item
+app.patch(
+    "/admin/menu/:id",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const { id } = req.params;
+            const { status } = req.body;
 
-        if (!["approved", "rejected"].includes(status)) {
-            return res.status(400).send({
-                message: "Invalid menu item status"
-            });
-        }
-
-        const result = await menuCollection.updateOne(
-            {
-                _id: new ObjectId(id),
-                status: "pending"
-            },
-            {
-                $set: { status }
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).send({
+                    message: "Invalid menu item ID"
+                });
             }
-        );
 
-        if (result.matchedCount === 0) {
-            return res.status(404).send({
-                message: "Pending menu item not found"
+            if (!["approved", "rejected"].includes(status)) {
+                return res.status(400).send({
+                    message: "Invalid menu item status"
+                });
+            }
+
+            const result = await menuCollection.updateOne(
+                {
+                    _id: new ObjectId(id),
+                    status: "pending"
+                },
+                {
+                    $set: { status }
+                }
+            );
+
+            if (result.matchedCount === 0) {
+                return res.status(404).send({
+                    message: "Pending menu item not found"
+                });
+            }
+
+            res.send({
+                message: `Menu item ${status} successfully`
+            });
+
+        } catch (error) {
+            console.log("Admin Menu Update Error:", error);
+
+            res.status(500).send({
+                message: "Failed to update menu item"
             });
         }
-
-        res.send({
-            message: `Menu item ${status} successfully`
-        });
-
-    } catch (error) {
-        console.log("Admin Menu Update Error:", error);
-
-        res.status(500).send({
-            message: "Failed to update menu item"
-        });
     }
-});
-// Get Logged-in Customer's Orders
+);
+
+// ===============================
+// Customer Order APIs
+// ===============================
+
+// Get Customer's Orders
 app.get(
     "/customer/orders",
     verifyToken,
@@ -219,208 +249,252 @@ app.get(
     }
 );
 
-// Place New Order (Customer Only)
-app.post("/orders", verifyToken, verifyCustomer, async (req, res) => {
-    try {
-        const { itemId, deliveryDate, deliveryAddress, message } = req.body;
+// Place New Order
+app.post(
+    "/orders",
+    verifyToken,
+    verifyCustomer,
+    async (req, res) => {
+        try {
+            const {
+                itemId,
+                deliveryDate,
+                deliveryAddress,
+                message
+            } = req.body;
 
-        // Validate input
-        if (!itemId || !deliveryDate || !deliveryAddress?.trim()) {
-            return res.status(400).send({
-                message: "Pizza, delivery date and address are required"
-            });
-        }
-
-        if (!ObjectId.isValid(itemId)) {
-            return res.status(400).send({
-                message: "Invalid pizza ID"
-            });
-        }
-
-        const selectedDate = new Date(`${deliveryDate}T00:00:00`);
-
-        if (
-            !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
-            Number.isNaN(selectedDate.getTime())
-        ) {
-            return res.status(400).send({
-                message: "Invalid delivery date"
-            });
-        }
-
-        // Find approved and active pizza
-        const menuItem = await menuCollection.findOne({
-            _id: new ObjectId(itemId),
-            status: "approved",
-            isActive: true
-        });
-
-        if (!menuItem) {
-            return res.status(404).send({
-                message: "Pizza is not available"
-            });
-        }
-
-        // Prevent vendor from ordering own pizza
-        if (menuItem.vendorId === req.user._id.toString()) {
-            return res.status(403).send({
-                message: "You cannot order your own pizza"
-            });
-        }
-
-        // Prevent duplicate active orders for same pizza and date
-        const existingOrder = await ordersCollection.findOne({
-            itemId: itemId,
-            customerId: req.user._id.toString(),
-            deliveryDate: deliveryDate,
-            status: { $in: ["pending", "accepted"] }
-        });
-
-        if (existingOrder) {
-            return res.status(409).send({
-                message: "You already have an active order for this pizza on this date"
-            });
-        }
-
-        // Create order
-        const newOrder = {
-            itemId: itemId,
-            itemName: menuItem.itemName,
-            price: menuItem.price,
-            vendorId: menuItem.vendorId,
-            customerId: req.user._id.toString(),
-            deliveryDate: deliveryDate,
-            deliveryAddress: deliveryAddress.trim(),
-            message: message?.trim() || "",
-            status: "pending",
-            createdAt: new Date()
-        };
-
-        const result = await ordersCollection.insertOne(newOrder);
-
-        res.status(201).send({
-            message: "Order placed successfully!",
-            insertedId: result.insertedId
-        });
-
-    } catch (error) {
-        console.log("Place Order Error:", error);
-
-        res.status(500).send({
-            message: "Failed to place order"
-        });
-    }
-});
-
-// Get Vendor's Orders (Vendor Only)
-app.get("/vendor/orders", verifyToken, verifyVendor, async (req, res) => {
-    try {
-        const vendorOrders = await ordersCollection
-            .find({
-                vendorId: req.user._id.toString()
-            })
-            .sort({ createdAt: -1 })
-            .toArray();
-
-        const ordersWithDetails = await Promise.all(
-            vendorOrders.map(async (order) => {
-                const customer = await usersCollection.findOne(
-                    { _id: new ObjectId(order.customerId) },
-                    { projection: { name: 1, email: 1, image: 1 } }
-                );
-
-                return {
-                    ...order,
-                    customerName: customer?.name || "Customer",
-                    customerEmail: customer?.email || ""
-                };
-            })
-        );
-
-        res.status(200).send(ordersWithDetails);
-
-    } catch (error) {
-        console.log("Vendor Orders Error:", error);
-
-        res.status(500).send({
-            message: "Failed to load vendor orders"
-        });
-    }
-});
-
-// Accept or Reject Order (Vendor Only)
-app.patch("/vendor/orders/:id", verifyToken, verifyVendor, async (req, res) => {
-    try {
-        const { id } = req.params;
-        const { status } = req.body;
-
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({
-                message: "Invalid order ID"
-            });
-        }
-
-        if (!["accepted", "rejected"].includes(status)) {
-            return res.status(400).send({
-                message: "Status must be accepted or rejected"
-            });
-        }
-
-        const result = await ordersCollection.updateOne(
-            {
-                _id: new ObjectId(id),
-                vendorId: req.user._id.toString(),
-                status: "pending"
-            },
-            {
-                $set: { status }
+            if (
+                !itemId ||
+                !deliveryDate ||
+                typeof deliveryAddress !== "string" ||
+                !deliveryAddress.trim()
+            ) {
+                return res.status(400).send({
+                    message: "Pizza, delivery date and address are required"
+                });
             }
-        );
 
-        if (result.matchedCount === 0) {
-            return res.status(404).send({
-                message: "Pending order not found or already processed"
+            if (!ObjectId.isValid(itemId)) {
+                return res.status(400).send({
+                    message: "Invalid pizza ID"
+                });
+            }
+
+            const selectedDate = new Date(`${deliveryDate}T00:00:00`);
+
+            if (
+                !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
+                Number.isNaN(selectedDate.getTime()) ||
+                selectedDate.toISOString().slice(0, 10) !== deliveryDate
+            ) {
+                return res.status(400).send({
+                    message: "Invalid delivery date"
+                });
+            }
+
+            const menuItem = await menuCollection.findOne({
+                _id: new ObjectId(itemId),
+                status: "approved",
+                isActive: true
+            });
+
+            if (!menuItem) {
+                return res.status(404).send({
+                    message: "Pizza is not available"
+                });
+            }
+
+            if (menuItem.vendorId === req.user._id.toString()) {
+                return res.status(403).send({
+                    message: "You cannot order your own pizza"
+                });
+            }
+
+            const existingOrder = await ordersCollection.findOne({
+                itemId,
+                customerId: req.user._id.toString(),
+                deliveryDate,
+                status: { $in: ["pending", "accepted"] }
+            });
+
+            if (existingOrder) {
+                return res.status(409).send({
+                    message: "You already have an active order for this pizza on this date"
+                });
+            }
+
+            const newOrder = {
+                itemId,
+                itemName: menuItem.itemName,
+                price: menuItem.price,
+                vendorId: menuItem.vendorId,
+                customerId: req.user._id.toString(),
+                deliveryDate,
+                deliveryAddress: deliveryAddress.trim(),
+                message: typeof message === "string" ? message.trim() : "",
+                status: "pending",
+                createdAt: new Date()
+            };
+
+            const result = await ordersCollection.insertOne(newOrder);
+
+            res.status(201).send({
+                message: "Order placed successfully!",
+                insertedId: result.insertedId
+            });
+
+        } catch (error) {
+            console.log("Place Order Error:", error);
+
+            res.status(500).send({
+                message: "Failed to place order"
             });
         }
-
-        res.send({
-            message: `Order ${status} successfully`
-        });
-
-    } catch (error) {
-        console.log("Update Vendor Order Error:", error);
-
-        res.status(500).send({
-            message: "Failed to update order"
-        });
     }
-});
+);
 
+// ===============================
+// Vendor Order APIs
+// ===============================
 
-// Connect MongoDB
-async function connectDB() {
-    try {
-        await client.connect();
+// Get Vendor's Orders
+app.get(
+    "/vendor/orders",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const vendorOrders = await ordersCollection
+                .find({
+                    vendorId: req.user._id.toString()
+                })
+                .sort({ createdAt: -1 })
+                .toArray();
 
-        console.log("MongoDB Connected Successfully!");
+            const ordersWithDetails = await Promise.all(
+                vendorOrders.map(async (order) => {
+                    let customer = null;
 
-        const db = client.db("pizzahub");
+                    if (ObjectId.isValid(order.customerId)) {
+                        customer = await usersCollection.findOne(
+                            { _id: new ObjectId(order.customerId) },
+                            {
+                                projection: {
+                                    name: 1,
+                                    email: 1,
+                                    image: 1
+                                }
+                            }
+                        );
+                    }
 
-        usersCollection = db.collection("users");
-        menuCollection = db.collection("menuItems");
-        ordersCollection = db.collection("orders");
-        transactionsCollection = db.collection("transactions");
+                    return {
+                        ...order,
+                        customerName: customer?.name || "Customer",
+                        customerEmail: customer?.email || ""
+                    };
+                })
+            );
 
-        app.listen(PORT, () => {
-            console.log(`Server is running on port ${PORT}`);
-        });
+            res.status(200).send(ordersWithDetails);
 
-    } catch (error) {
-        console.log("MongoDB Connection Failed:", error);
+        } catch (error) {
+            console.log("Vendor Orders Error:", error);
+
+            res.status(500).send({
+                message: "Failed to load vendor orders"
+            });
+        }
     }
-}
+);
 
-// Upload Image to ImgBB (Vendor Only)
+// Accept or Reject Order
+app.patch(
+    "/vendor/orders/:id",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const { id } = req.params;
+            const { status } = req.body;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).send({
+                    message: "Invalid order ID"
+                });
+            }
+
+            if (!["accepted", "rejected"].includes(status)) {
+                return res.status(400).send({
+                    message: "Status must be accepted or rejected"
+                });
+            }
+
+            const result = await ordersCollection.updateOne(
+                {
+                    _id: new ObjectId(id),
+                    vendorId: req.user._id.toString(),
+                    status: "pending"
+                },
+                {
+                    $set: { status }
+                }
+            );
+
+            if (result.matchedCount === 0) {
+                return res.status(404).send({
+                    message: "Pending order not found or already processed"
+                });
+            }
+
+            res.send({
+                message: `Order ${status} successfully`
+            });
+
+        } catch (error) {
+            console.log("Update Vendor Order Error:", error);
+
+            res.status(500).send({
+                message: "Failed to update order"
+            });
+        }
+    }
+);
+
+// ===============================
+// Vendor Menu APIs
+// ===============================
+
+// Get Vendor's Own Menu Items
+app.get(
+    "/vendor/menu",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const vendorItems = await menuCollection
+                .find({
+                    vendorId: req.user._id.toString()
+                })
+                .sort({ createdAt: -1 })
+                .toArray();
+
+            res.status(200).send(vendorItems);
+
+        } catch (error) {
+            console.log("Vendor Menu Error:", error);
+
+            res.status(500).send({
+                message: "Failed to load your menu items"
+            });
+        }
+    }
+);
+
+// ===============================
+// Image Upload API
+// ===============================
+
 app.post(
     "/upload",
     verifyToken,
@@ -482,7 +556,11 @@ app.post(
     }
 );
 
-// Get Approved and Active Menu Items with Search, Filter and Sort
+// ===============================
+// Public Menu APIs
+// ===============================
+
+// Get Approved and Active Menu Items
 app.get("/menu", async (req, res) => {
     try {
         const { search, category, location, sort } = req.query;
@@ -507,7 +585,7 @@ app.get("/menu", async (req, res) => {
             query.location = location;
         }
 
-        let sortOption = {};
+        const sortOption = {};
 
         if (sort === "asc") {
             sortOption.price = 1;
@@ -565,147 +643,294 @@ app.get("/menu/:id", async (req, res) => {
     }
 });
 
-// Add New Menu Item (Vendor Only)
-app.post("/menu", verifyToken, verifyVendor, async (req, res) => {
+// ===============================
+// Vendor Add Menu API
+// ===============================
+
+app.post(
+    "/menu",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const {
+                itemName,
+                category,
+                description,
+                price,
+                location,
+                images
+            } = req.body;
+
+            if (
+                !itemName ||
+                !category ||
+                !description ||
+                !location ||
+                !Array.isArray(images) ||
+                images.length === 0 ||
+                typeof price !== "number" ||
+                price <= 0
+            ) {
+                return res.status(400).send({
+                    message: "Please provide valid menu item information"
+                });
+            }
+
+            const activeItems = await menuCollection.countDocuments({
+                vendorId: req.user._id.toString(),
+                isActive: true
+            });
+
+            if (
+                req.user.subscriptionPlan !== "premium" &&
+                activeItems >= 3
+            ) {
+                return res.status(403).send({
+                    message: "Free plan allows only 3 active menu items"
+                });
+            }
+
+            const newItem = {
+                vendorId: req.user._id.toString(),
+                itemName,
+                category,
+                description,
+                price,
+                location,
+                images,
+                status: "pending",
+                isActive: true,
+                createdAt: new Date()
+            };
+
+            const result = await menuCollection.insertOne(newItem);
+
+            res.status(201).send({
+                message: "Menu item submitted for admin approval",
+                insertedId: result.insertedId
+            });
+
+        } catch (error) {
+            console.log("Add Menu Error:", error);
+
+            res.status(500).send({
+                message: "Failed to add menu item"
+            });
+        }
+    }
+);
+
+// ===============================
+// Update Own Menu Item
+// ===============================
+
+app.patch(
+    "/menu/:id",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const id = req.params.id;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).send({
+                    message: "Invalid menu item ID"
+                });
+            }
+
+            const {
+                itemName,
+                category,
+                description,
+                price,
+                location,
+                images,
+                isActive
+            } = req.body;
+
+            const updatedData = {};
+
+            if (itemName !== undefined) {
+                if (typeof itemName !== "string" || !itemName.trim()) {
+                    return res.status(400).send({
+                        message: "Invalid item name"
+                    });
+                }
+                updatedData.itemName = itemName.trim();
+            }
+
+            if (category !== undefined) {
+                updatedData.category = category;
+            }
+
+            if (description !== undefined) {
+                updatedData.description = description;
+            }
+
+            if (location !== undefined) {
+                updatedData.location = location;
+            }
+
+            if (images !== undefined) {
+                if (!Array.isArray(images)) {
+                    return res.status(400).send({
+                        message: "Invalid images"
+                    });
+                }
+                updatedData.images = images;
+            }
+
+            if (price !== undefined) {
+                if (typeof price !== "number" || price <= 0) {
+                    return res.status(400).send({
+                        message: "Invalid price"
+                    });
+                }
+                updatedData.price = price;
+            }
+
+            if (isActive !== undefined) {
+                if (typeof isActive !== "boolean") {
+                    return res.status(400).send({
+                        message: "Invalid availability status"
+                    });
+                }
+
+                if (isActive === true) {
+                    const activeItems = await menuCollection.countDocuments({
+                        vendorId: req.user._id.toString(),
+                        isActive: true
+                    });
+
+                    const currentItem = await menuCollection.findOne({
+                        _id: new ObjectId(id),
+                        vendorId: req.user._id.toString()
+                    });
+
+                    if (!currentItem) {
+                        return res.status(404).send({
+                            message: "Menu item not found"
+                        });
+                    }
+
+                    if (
+                        !currentItem.isActive &&
+                        req.user.subscriptionPlan !== "premium" &&
+                        activeItems >= 3
+                    ) {
+                        return res.status(403).send({
+                            message: "Free plan allows only 3 active menu items"
+                        });
+                    }
+                }
+
+                updatedData.isActive = isActive;
+            }
+
+            if (Object.keys(updatedData).length === 0) {
+                return res.status(400).send({
+                    message: "No valid information provided"
+                });
+            }
+
+            const result = await menuCollection.updateOne(
+                {
+                    _id: new ObjectId(id),
+                    vendorId: req.user._id.toString()
+                },
+                {
+                    $set: updatedData
+                }
+            );
+
+            if (result.matchedCount === 0) {
+                return res.status(404).send({
+                    message: "Menu item not found"
+                });
+            }
+
+            res.send({
+                message: "Menu item updated successfully"
+            });
+
+        } catch (error) {
+            console.log("Update Menu Error:", error);
+
+            res.status(500).send({
+                message: "Failed to update menu item"
+            });
+        }
+    }
+);
+
+// ===============================
+// Delete Own Menu Item
+// ===============================
+
+app.delete(
+    "/menu/:id",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const id = req.params.id;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).send({
+                    message: "Invalid menu item ID"
+                });
+            }
+
+            const result = await menuCollection.deleteOne({
+                _id: new ObjectId(id),
+                vendorId: req.user._id.toString()
+            });
+
+            if (result.deletedCount === 0) {
+                return res.status(404).send({
+                    message: "Menu item not found"
+                });
+            }
+
+            res.send({
+                message: "Menu item deleted successfully"
+            });
+
+        } catch (error) {
+            console.log("Delete Menu Error:", error);
+
+            res.status(500).send({
+                message: "Failed to delete menu item"
+            });
+        }
+    }
+);
+
+// ===============================
+// MongoDB Connection
+// ===============================
+
+async function connectDB() {
     try {
-        const {
-            itemName,
-            category,
-            description,
-            price,
-            location,
-            images
-        } = req.body;
+        await client.connect();
 
-        if (
-            !itemName ||
-            !category ||
-            !description ||
-            !location ||
-            !Array.isArray(images) ||
-            images.length === 0 ||
-            typeof price !== "number" ||
-            price <= 0
-        ) {
-            return res.status(400).send({
-                message: "Please provide valid menu item information"
-            });
-        }
+        console.log("MongoDB Connected Successfully!");
 
-        const activeItems = await menuCollection.countDocuments({
-            vendorId: req.user._id.toString(),
-            isActive: true
-        });
+        const db = client.db("pizzahub");
 
-        if (
-            req.user.subscriptionPlan !== "premium" &&
-            activeItems >= 3
-        ) {
-            return res.status(403).send({
-                message: "Free plan allows only 3 active menu items"
-            });
-        }
+        usersCollection = db.collection("users");
+        menuCollection = db.collection("menuItems");
+        ordersCollection = db.collection("orders");
+        transactionsCollection = db.collection("transactions");
 
-        const newItem = {
-            vendorId: req.user._id.toString(),
-            itemName,
-            category,
-            description,
-            price,
-            location,
-            images,
-            status: "pending",
-            isActive: true,
-            createdAt: new Date()
-        };
-
-        const result = await menuCollection.insertOne(newItem);
-
-        res.status(201).send({
-            message: "Menu item submitted for admin approval",
-            insertedId: result.insertedId
+        app.listen(PORT, () => {
+            console.log(`Server is running on port ${PORT}`);
         });
 
     } catch (error) {
-        console.log("Add Menu Error:", error);
-
-        res.status(500).send({
-            message: "Failed to add menu item"
-        });
+        console.log("MongoDB Connection Failed:", error);
     }
-});
-
-// Update Menu Item
-app.patch("/menu/:id", async (req, res) => {
-    try {
-        const id = req.params.id;
-
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({
-                message: "Invalid menu item ID"
-            });
-        }
-
-        const updatedData = req.body;
-
-        const result = await menuCollection.updateOne(
-            { _id: new ObjectId(id) },
-            { $set: updatedData }
-        );
-
-        if (result.matchedCount === 0) {
-            return res.status(404).send({
-                message: "Menu item not found"
-            });
-        }
-
-        res.send({
-            message: "Menu item updated successfully",
-            modifiedCount: result.modifiedCount
-        });
-
-    } catch (error) {
-        console.log("Update Menu Error:", error);
-
-        res.status(500).send({
-            message: "Failed to update menu item"
-        });
-    }
-});
-
-// Delete Menu Item
-app.delete("/menu/:id", async (req, res) => {
-    try {
-        const id = req.params.id;
-
-        if (!ObjectId.isValid(id)) {
-            return res.status(400).send({
-                message: "Invalid menu item ID"
-            });
-        }
-
-        const result = await menuCollection.deleteOne({
-            _id: new ObjectId(id)
-        });
-
-        if (result.deletedCount === 0) {
-            return res.status(404).send({
-                message: "Menu item not found"
-            });
-        }
-
-        res.send({
-            message: "Menu item deleted successfully"
-        });
-
-    } catch (error) {
-        console.log("Delete Menu Error:", error);
-
-        res.status(500).send({
-            message: "Failed to delete menu item"
-        });
-    }
-});
+}
 
 connectDB();
-
