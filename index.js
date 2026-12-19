@@ -26,7 +26,14 @@ app.use(express.json());
 
 // Database connect hoye na asha porjonto request wait korbe (Vercel fix)
 app.use(async (req, res, next) => {
-    await dbReady;
+    await connectDB();
+
+    if (!usersCollection) {
+        return res.status(503).send({
+            message: "Database is not connected, please try again"
+        });
+    }
+
     next();
 });
 
@@ -38,7 +45,8 @@ const upload = multer({
 });
 
 const PORT = process.env.PORT || 5000;
-const client = new MongoClient(process.env.MONGODB_URI);
+let client;
+let dbPromise = null;
 
 let usersCollection;
 let menuCollection;
@@ -1353,29 +1361,41 @@ app.patch(
 // MongoDB Connection
 // ===============================
 
-async function connectDB() {
-    try {
-        await client.connect();
+function connectDB() {
+    if (!dbPromise) {
+        dbPromise = (async () => {
+            try {
+                client = new MongoClient(process.env.MONGODB_URI, {
+                    serverSelectionTimeoutMS: 10000
+                });
 
-        console.log("MongoDB Connected Successfully!");
+                await client.connect();
 
-        const db = client.db("pizzahub");
+                console.log("MongoDB Connected Successfully!");
 
-        usersCollection = db.collection("users");
-        menuCollection = db.collection("menuItems");
-        ordersCollection = db.collection("orders");
-        transactionsCollection = db.collection("transactions");
+                const db = client.db("pizzahub");
 
-        // Vercel e app.listen lagbe na, shudhu local e chalbe
-        if (!process.env.VERCEL) {
-            app.listen(PORT, () => {
-                console.log(`Server is running on port ${PORT}`);
-            });
-        }
+                usersCollection = db.collection("users");
+                menuCollection = db.collection("menuItems");
+                ordersCollection = db.collection("orders");
+                transactionsCollection = db.collection("transactions");
 
-    } catch (error) {
-        console.log("MongoDB Connection Failed:", error);
+                // Vercel e app.listen lagbe na, shudhu local e chalbe
+                if (!process.env.VERCEL) {
+                    app.listen(PORT, () => {
+                        console.log(`Server is running on port ${PORT}`);
+                    });
+                }
+
+            } catch (error) {
+                console.log("MongoDB Connection Failed:", error);
+                // fail hole porer request e abar try korbe
+                dbPromise = null;
+            }
+        })();
     }
+
+    return dbPromise;
 }
 
 // ===============================
@@ -1557,8 +1577,6 @@ app.post(
     }
 );
 
-const dbReady = connectDB();
+connectDB();
 
 module.exports = app;
-
-
