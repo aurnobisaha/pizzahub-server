@@ -4,7 +4,8 @@ const cors = require("cors");
 const { MongoClient, ObjectId } = require("mongodb");
 const { createRemoteJWKSet, jwtVerify } = require("jose");
 require("dotenv").config();
-
+const Stripe = require("stripe");
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const app = express();
 
 app.use(cors({
@@ -1384,6 +1385,161 @@ app.get(
     }
 );
 
+// Verify Vendor Subscription Payment
+app.post(
+    "/vendor/subscription/verify",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const { sessionId } = req.body;
+
+            if (!sessionId) {
+                return res.status(400).send({
+                    error: "Session ID is required"
+                });
+            }
+
+            // Retrieve Checkout Session
+            const session = await stripe.checkout.sessions.retrieve(
+                sessionId
+            );
+
+            if (
+                session.mode !== "subscription" ||
+                session.status !== "complete" ||
+                !["paid", "no_payment_required"].includes(
+                    session.payment_status
+                )
+            ) {
+                return res.status(400).send({
+                    error: "Payment is not completed"
+                });
+            }
+
+            // Check payment owner
+            if (
+                session.metadata?.userId !==
+                req.user._id.toString()
+            ) {
+                return res.status(403).send({
+                    error: "This payment does not belong to you"
+                });
+            }
+
+            // Get Subscription ID
+            const subscriptionId =
+                typeof session.subscription === "string"
+                    ? session.subscription
+                    : session.subscription?.id;
+
+            if (!subscriptionId) {
+                return res.status(400).send({
+                    error: "Subscription not found"
+                });
+            }
+
+            // Retrieve complete Subscription
+            const subscription =
+                await stripe.subscriptions.retrieve(subscriptionId);
+
+            if (
+                !["active", "trialing"].includes(
+                    subscription.status
+                )
+            ) {
+                return res.status(400).send({
+                    error: "Subscription is not active"
+                });
+            }
+
+            // Get subscription expiry timestamp
+            const periodEnd =
+                subscription.current_period_end ||
+                subscription.items?.data?.[0]?.current_period_end;
+
+            if (
+                !periodEnd ||
+                !Number.isFinite(Number(periodEnd))
+            ) {
+                console.log(
+                    "Subscription Expiry Data:",
+                    subscription
+                );
+
+                return res.status(400).send({
+                    error: "Subscription expiry date not found"
+                });
+            }
+
+            const expiresAt = new Date(
+                Number(periodEnd) * 1000
+            );
+
+            if (Number.isNaN(expiresAt.getTime())) {
+                return res.status(400).send({
+                    error: "Invalid subscription expiry date"
+                });
+            }
+
+            // Update User Collection
+            await usersCollection.updateOne(
+                {
+                    _id: req.user._id
+                },
+                {
+                    $set: {
+                        subscriptionPlan: "premium",
+                        subscriptionExpiresAt: expiresAt
+                    }
+                }
+            );
+
+            // Save Transaction
+            await transactionsCollection.updateOne(
+                {
+                    stripeSessionId: session.id
+                },
+                {
+                    $set: {
+                        userId: req.user._id,
+                        vendorId: req.user._id.toString(),
+                        email:
+                            session.customer_details?.email ||
+                            session.customer_email ||
+                            req.user.email,
+                        amount: (session.amount_total || 0) / 100,
+                        currency: session.currency,
+                        status: "paid",
+                        type: "subscription",
+                        stripeSessionId: session.id,
+                        subscriptionId: subscription.id,
+                        createdAt: new Date()
+                    }
+                },
+                {
+                    upsert: true
+                }
+            );
+
+            res.send({
+                success: true,
+                message: "Premium subscription activated successfully",
+                subscriptionExpiresAt: expiresAt
+            });
+
+        } catch (error) {
+            console.error(
+                "Subscription Verification Error:",
+                error
+            );
+
+            res.status(500).send({
+                error: "Failed to verify subscription"
+            });
+        }
+    }
+);
 connectDB();
 
 
