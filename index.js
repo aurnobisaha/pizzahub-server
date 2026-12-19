@@ -24,6 +24,10 @@ app.use(cors({
 
 app.use(express.json());
 
+app.get("/", (req, res) => {
+    res.send("<title>PizzaHub Server</title><h3>PizzaHub server is running!</h3>");
+});
+
 // Database connect hoye na asha porjonto request wait korbe (Vercel fix)
 app.use(async (req, res, next) => {
     await connectDB();
