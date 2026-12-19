@@ -8,14 +8,27 @@ const Stripe = require("stripe");
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const app = express();
 
+const allowedOrigins = [
+    "http://localhost:3000",
+    "http://localhost:3001"
+];
+
+// Frontend live link thakle Vercel Environment Variable e CLIENT_URL hishabe dio
+if (process.env.CLIENT_URL) {
+    allowedOrigins.push(process.env.CLIENT_URL);
+}
+
 app.use(cors({
-    origin: [
-        "http://localhost:3000",
-        "http://localhost:3001"
-    ]
+    origin: allowedOrigins
 }));
 
 app.use(express.json());
+
+// Database connect hoye na asha porjonto request wait korbe (Vercel fix)
+app.use(async (req, res, next) => {
+    await dbReady;
+    next();
+});
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -1353,9 +1366,12 @@ async function connectDB() {
         ordersCollection = db.collection("orders");
         transactionsCollection = db.collection("transactions");
 
-        app.listen(PORT, () => {
-            console.log(`Server is running on port ${PORT}`);
-        });
+        // Vercel e app.listen lagbe na, shudhu local e chalbe
+        if (!process.env.VERCEL) {
+            app.listen(PORT, () => {
+                console.log(`Server is running on port ${PORT}`);
+            });
+        }
 
     } catch (error) {
         console.log("MongoDB Connection Failed:", error);
@@ -1540,6 +1556,9 @@ app.post(
         }
     }
 );
-connectDB();
+
+const dbReady = connectDB();
+
+module.exports = app;
 
 
