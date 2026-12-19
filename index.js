@@ -1,4 +1,3 @@
-
 const multer = require("multer");
 const express = require("express");
 const cors = require("cors");
@@ -51,7 +50,6 @@ async function verifyToken(req, res, next) {
         }
 
         const token = authHeader.split(" ")[1];
-
         const { payload } = await jwtVerify(token, JWKS);
 
         if (!payload.sub || !ObjectId.isValid(payload.sub)) {
@@ -88,7 +86,6 @@ async function verifyToken(req, res, next) {
     }
 }
 
-// Vendor Role
 function verifyVendor(req, res, next) {
     if (req.user.role !== "vendor") {
         return res.status(403).send({
@@ -99,7 +96,6 @@ function verifyVendor(req, res, next) {
     next();
 }
 
-// Customer Role
 function verifyCustomer(req, res, next) {
     if (req.user.role !== "customer") {
         return res.status(403).send({
@@ -110,7 +106,6 @@ function verifyCustomer(req, res, next) {
     next();
 }
 
-// Admin Role
 function verifyAdmin(req, res, next) {
     if (req.user.role !== "admin") {
         return res.status(403).send({
@@ -125,7 +120,36 @@ function verifyAdmin(req, res, next) {
 // Admin APIs
 // ===============================
 
-// Get Pending Menu Items
+app.get(
+    "/admin/menu-stats",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const [total, pending, approved, rejected] = await Promise.all([
+                menuCollection.countDocuments({}),
+                menuCollection.countDocuments({ status: "pending" }),
+                menuCollection.countDocuments({ status: "approved" }),
+                menuCollection.countDocuments({ status: "rejected" })
+            ]);
+
+            res.status(200).send({
+                total,
+                pending,
+                approved,
+                rejected
+            });
+
+        } catch (error) {
+            console.log("Admin Menu Statistics Error:", error);
+
+            res.status(500).send({
+                message: "Failed to load menu statistics"
+            });
+        }
+    }
+);
+
 app.get(
     "/admin/pending-menu",
     verifyToken,
@@ -149,7 +173,6 @@ app.get(
     }
 );
 
-// Approve or Reject Menu Item
 app.patch(
     "/admin/menu/:id",
     verifyToken,
@@ -201,11 +224,156 @@ app.patch(
     }
 );
 
+app.get(
+    "/admin/users",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const users = await usersCollection.find(
+                {
+                    role: { $in: ["customer", "vendor"] }
+                },
+                {
+                    projection: {
+                        name: 1,
+                        email: 1,
+                        image: 1,
+                        role: 1,
+                        isBlocked: 1,
+                        businessName: 1,
+                        subscriptionPlan: 1
+                    }
+                }
+            ).sort({ name: 1 }).toArray();
+
+            res.status(200).send(users);
+
+        } catch (error) {
+            console.log("Admin Users Error:", error);
+
+            res.status(500).send({
+                message: "Failed to load users"
+            });
+        }
+    }
+);
+
+app.patch(
+    "/admin/users/:id/block",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const { id } = req.params;
+            const { isBlocked } = req.body;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).send({
+                    message: "Invalid user ID"
+                });
+            }
+
+            if (typeof isBlocked !== "boolean") {
+                return res.status(400).send({
+                    message: "isBlocked must be true or false"
+                });
+            }
+
+            const result = await usersCollection.updateOne(
+                {
+                    _id: new ObjectId(id),
+                    role: { $in: ["customer", "vendor"] }
+                },
+                {
+                    $set: { isBlocked }
+                }
+            );
+
+            if (result.matchedCount === 0) {
+                return res.status(404).send({
+                    message: "Customer or vendor not found"
+                });
+            }
+
+            res.status(200).send({
+                message: isBlocked
+                    ? "User blocked successfully"
+                    : "User unblocked successfully"
+            });
+
+        } catch (error) {
+            console.log("Block User Error:", error);
+
+            res.status(500).send({
+                message: "Failed to update user status"
+            });
+        }
+    }
+);
+
+app.get(
+    "/admin/transactions",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const transactions = await transactionsCollection
+                .aggregate([
+                    {
+                        $sort: { createdAt: -1 }
+                    },
+                    {
+                        $lookup: {
+                            from: "users",
+                            let: { vendorId: "$vendorId" },
+                            pipeline: [
+                                {
+                                    $match: {
+                                        $expr: {
+                                            $eq: [
+                                                { $toString: "$_id" },
+                                                "$$vendorId"
+                                            ]
+                                        }
+                                    }
+                                },
+                                {
+                                    $project: {
+                                        name: 1,
+                                        email: 1,
+                                        businessName: 1
+                                    }
+                                }
+                            ],
+                            as: "vendor"
+                        }
+                    },
+                    {
+                        $unwind: {
+                            path: "$vendor",
+                            preserveNullAndEmptyArrays: true
+                        }
+                    }
+                ])
+                .toArray();
+
+            res.status(200).send(transactions);
+
+        } catch (error) {
+            console.log("Admin Transactions Error:", error);
+
+            res.status(500).send({
+                message: "Failed to load transactions"
+            });
+        }
+    }
+);
+
 // ===============================
 // Customer Order APIs
 // ===============================
 
-// Get Customer's Orders
 app.get(
     "/customer/orders",
     verifyToken,
@@ -249,7 +417,6 @@ app.get(
     }
 );
 
-// Cancel Customer's Pending Order
 app.patch(
     "/customer/orders/:id/cancel",
     verifyToken,
@@ -297,7 +464,6 @@ app.patch(
     }
 );
 
-// Place New Order
 app.post(
     "/orders",
     verifyToken,
@@ -328,7 +494,8 @@ app.post(
                 });
             }
 
-            const selectedDate = new Date(`${deliveryDate}T00:00:00`);
+            // FIX: added "Z" so the date is parsed as UTC (timezone bug fix)
+            const selectedDate = new Date(`${deliveryDate}T00:00:00Z`);
 
             if (
                 !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) ||
@@ -405,7 +572,6 @@ app.post(
 // Vendor Order APIs
 // ===============================
 
-// Get Vendor's Orders
 app.get(
     "/vendor/orders",
     verifyToken,
@@ -456,7 +622,6 @@ app.get(
     }
 );
 
-// Accept or Reject Order
 app.patch(
     "/vendor/orders/:id",
     verifyToken,
@@ -513,7 +678,6 @@ app.patch(
 // Vendor Menu APIs
 // ===============================
 
-// Get Vendor's Own Menu Items
 app.get(
     "/vendor/menu",
     verifyToken,
@@ -546,7 +710,16 @@ app.get(
 app.post(
     "/upload",
     verifyToken,
-    verifyVendor,
+    (req, res, next) => {
+        // Customer, Vendor and Admin can upload images
+        if (!["vendor", "customer", "admin"].includes(req.user.role)) {
+            return res.status(403).send({
+                message: "You are not allowed to upload images"
+            });
+        }
+
+        next();
+    },
     upload.single("image"),
     async (req, res) => {
         try {
@@ -608,7 +781,6 @@ app.post(
 // Public Menu APIs
 // ===============================
 
-// Get Approved and Active Menu Items
 app.get("/menu", async (req, res) => {
     try {
         const { search, category, location, sort } = req.query;
@@ -633,18 +805,62 @@ app.get("/menu", async (req, res) => {
             query.location = location;
         }
 
-        const sortOption = {};
+        const priceSort = {};
 
         if (sort === "asc") {
-            sortOption.price = 1;
+            priceSort.price = 1;
         } else if (sort === "desc") {
-            sortOption.price = -1;
+            priceSort.price = -1;
         }
 
-        const result = await menuCollection
-            .find(query)
-            .sort(sortOption)
-            .toArray();
+        const result = await menuCollection.aggregate([
+            { $match: query },
+            {
+                $lookup: {
+                    from: "users",
+                    let: { vendorId: "$vendorId" },
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $eq: [
+                                        { $toString: "$_id" },
+                                        "$$vendorId"
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            $project: {
+                                subscriptionPlan: 1
+                            }
+                        }
+                    ],
+                    as: "vendor"
+                }
+            },
+            {
+                $addFields: {
+                    isPremiumVendor: {
+                        $eq: [
+                            { $arrayElemAt: ["$vendor.subscriptionPlan", 0] },
+                            "premium"
+                        ]
+                    }
+                }
+            },
+            {
+                $sort: {
+                    isPremiumVendor: -1,
+                    ...priceSort
+                }
+            },
+            {
+                $project: {
+                    vendor: 0
+                }
+            }
+        ]).toArray();
 
         res.send(result);
 
@@ -657,7 +873,6 @@ app.get("/menu", async (req, res) => {
     }
 });
 
-// Get Single Approved and Active Menu Item
 app.get("/menu/:id", async (req, res) => {
     try {
         const id = req.params.id;
@@ -956,6 +1171,171 @@ app.delete(
 );
 
 // ===============================
+// Vendor Profile API
+// ===============================
+
+app.patch(
+    "/vendor/profile",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            const { name, businessName, image } = req.body;
+
+            if (
+                typeof name !== "string" ||
+                !name.trim() ||
+                typeof businessName !== "string" ||
+                !businessName.trim()
+            ) {
+                return res.status(400).send({
+                    message: "Name and business name are required"
+                });
+            }
+
+            const updateData = {
+                name: name.trim(),
+                businessName: businessName.trim()
+            };
+
+            if (image !== undefined) {
+                if (typeof image !== "string" || !image.trim()) {
+                    return res.status(400).send({
+                        message: "Invalid profile image"
+                    });
+                }
+
+                updateData.image = image.trim();
+            }
+
+            await usersCollection.updateOne(
+                { _id: req.user._id },
+                {
+                    $set: updateData
+                }
+            );
+
+            res.send({
+                message: "Profile updated successfully"
+            });
+
+        } catch (error) {
+            console.log("Vendor Profile Update Error:", error);
+
+            res.status(500).send({
+                message: "Failed to update profile"
+            });
+        }
+    }
+);
+
+// ===============================
+// Admin Profile API
+// ===============================
+
+app.patch(
+    "/admin/profile",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const { name, image } = req.body;
+
+            if (typeof name !== "string" || !name.trim()) {
+                return res.status(400).send({
+                    message: "Name is required"
+                });
+            }
+
+            const updateData = {
+                name: name.trim()
+            };
+
+            if (image !== undefined) {
+                if (typeof image !== "string" || !image.trim()) {
+                    return res.status(400).send({
+                        message: "Invalid profile image"
+                    });
+                }
+
+                updateData.image = image.trim();
+            }
+
+            await usersCollection.updateOne(
+                { _id: req.user._id },
+                {
+                    $set: updateData
+                }
+            );
+
+            res.send({
+                message: "Profile updated successfully"
+            });
+
+        } catch (error) {
+            console.log("Admin Profile Update Error:", error);
+
+            res.status(500).send({
+                message: "Failed to update profile"
+            });
+        }
+    }
+);
+
+// ===============================
+// Customer Profile API
+// ===============================
+
+app.patch(
+    "/customer/profile",
+    verifyToken,
+    verifyCustomer,
+    async (req, res) => {
+        try {
+            const { name, image } = req.body;
+
+            if (typeof name !== "string" || !name.trim()) {
+                return res.status(400).send({
+                    message: "Name is required"
+                });
+            }
+
+            const updateData = {
+                name: name.trim()
+            };
+
+            if (image !== undefined) {
+                if (typeof image !== "string" || !image.trim()) {
+                    return res.status(400).send({
+                        message: "Invalid profile image"
+                    });
+                }
+
+                updateData.image = image.trim();
+            }
+
+            await usersCollection.updateOne(
+                { _id: req.user._id },
+                {
+                    $set: updateData
+                }
+            );
+
+            res.send({
+                message: "Profile updated successfully"
+            });
+
+        } catch (error) {
+            console.log("Customer Profile Update Error:", error);
+
+            res.status(500).send({
+                message: "Failed to update profile"
+            });
+        }
+    }
+);
+
+// ===============================
 // MongoDB Connection
 // ===============================
 
@@ -981,5 +1361,29 @@ async function connectDB() {
     }
 }
 
+// ===============================
+// Get Vendor Subscription
+// ===============================
+
+app.get(
+    "/vendor/subscription",
+    verifyToken,
+    verifyVendor,
+    async (req, res) => {
+        try {
+            res.status(200).send({
+                subscriptionPlan: req.user.subscriptionPlan || "free"
+            });
+        } catch (error) {
+            console.log("Vendor Subscription Error:", error);
+
+            res.status(500).send({
+                message: "Failed to load subscription"
+            });
+        }
+    }
+);
+
 connectDB();
+
 
